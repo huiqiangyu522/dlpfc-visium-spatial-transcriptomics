@@ -1,0 +1,457 @@
+---
+title: "人脑 DLPFC 的皮层分层与深层微环境"
+subtitle: "151507 与 151673 · 10x Genomics Visium"
+lang: zh-Hans
+output:
+  html_document:
+    self_contained: true
+    toc: true
+    toc_depth: 2
+    number_sections: true
+    theme: null
+    highlight: null
+    mathjax: null
+---
+
+<style>
+  body {
+    box-sizing: border-box;
+    max-width: 1240px;
+    padding: 40px clamp(16px, 4vw, 48px) 80px;
+    margin: 0 auto;
+    color: #203039;
+    background: #fff;
+    font: 16px/1.78 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  #header { border-bottom: 2px solid #15736d; margin-bottom: 24px; padding-bottom: 12px; }
+  h1, h2, h3 { color: #123742; line-height: 1.35; }
+  h1.title { margin: 0 0 8px; font-size: clamp(26px, 4vw, 40px); }
+  h3.subtitle { margin: 0; font-size: 17px; font-weight: 500; }
+  h1, h2 { margin-top: 44px; }
+  #TOC { background: #f0f6f6; border-radius: 8px; padding: 8px 20px; margin: 24px 0; }
+  #TOC ul { padding-left: 22px; }
+  a { color: #08645c; text-underline-offset: 3px; }
+  code { color: #224e57; background: #f0f5f6; border-radius: 3px; padding: 0.1em 0.25em;
+         overflow-wrap: anywhere; }
+  .table-scroll { overflow-x: auto; margin: 20px 0; }
+  table { border-collapse: collapse; font-size: 0.93rem; }
+  caption { text-align: left; font-weight: 650; padding-bottom: 8px; }
+  th, td { padding: 7px 11px; border-bottom: 1px solid #d6e2e4; white-space: nowrap; }
+  thead th { background: #e9f3f2; }
+  tbody tr:nth-child(even) { background: #f7fafb; }
+  figure { margin: 24px 0 28px; }
+  figure img { display: block; width: 100%; height: auto; }
+  figcaption { color: #40535c; font-size: 0.92rem; margin-top: 9px; }
+  .qc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+  .qc-grid figure { margin: 8px 0 20px; }
+  details { margin: 16px 0; }
+  summary { cursor: pointer; color: #08645c; }
+  @media (max-width: 620px) { .qc-grid { grid-template-columns: 1fr; gap: 0; } }
+</style>
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, results = "asis")
+root <- if (file.exists("spatial_transcriptomics.Rproj")) "." else ".."
+stopifnot(file.exists(file.path(root, "spatial_transcriptomics.Rproj")))
+
+ids <- c("151507", "151673")
+comparison_id <- "151673_vs_151507"
+layers <- c(paste0("L", 1:6), "WM")
+focus_layers <- c("L5", "L6", "WM")
+types <- c("Astro", "EndoMural", "Micro", "Oligo", "OPC", "Excit", "Inhib")
+gaps <- character()
+mark_gap <- function(path, impact) {
+  gaps <<- c(gaps, sprintf("- `%s` · %s", path, impact))
+}
+result <- function(path, impact, required) {
+  full_path <- file.path(root, path)
+  if (!file.exists(full_path)) {
+    mark_gap(path, paste0("文件缺失。", impact))
+    return(NULL)
+  }
+  d <- read.delim(full_path, check.names = FALSE, stringsAsFactors = FALSE)
+  absent <- setdiff(required, names(d))
+  if (length(absent)) {
+    mark_gap(path, sprintf("缺少列 %s。%s", paste(absent, collapse = "、"), impact))
+    return(NULL)
+  }
+  d
+}
+by_section <- function(dir, file, impact, required) {
+  setNames(lapply(ids, function(id) {
+    result(file.path(dir, id, file), impact, required)
+  }), ids)
+}
+show_table <- function(d, caption) {
+  cat("\n<div class=\"table-scroll\" tabindex=\"0\">\n",
+      as.character(knitr::kable(d, format = "html", caption = caption, row.names = FALSE)),
+      "\n</div>\n\n", sep = "")
+}
+saved_figure <- function(path, caption, alt) {
+  full_path <- file.path(root, path)
+  if (!file.exists(full_path)) {
+    mark_gap(path, paste0("图文件缺失。", alt))
+    cat(sprintf("\n<p>图文件缺失（<code>%s</code>）。</p>\n", path))
+    return(invisible(NULL))
+  }
+  src <- htmltools::htmlEscape(normalizePath(full_path), attribute = TRUE)
+  alt <- htmltools::htmlEscape(alt, attribute = TRUE)
+  cat(sprintf('\n<figure><img src="%s" alt="%s"><figcaption>%s</figcaption></figure>\n',
+              src, alt, htmltools::htmlEscape(caption)))
+}
+dec <- function(x, digits = 3L) formatC(x, digits = digits, format = "f")
+pct <- function(x) paste0(dec(100 * x, 1), "%")
+signed <- function(x) sprintf("%+.3f", x)
+```
+
+**分析问题。** 仅用表达信息可以恢复哪些人工标注的皮层区？两张切片的 L5/L6 表达簇共享程度有何不同？加入空间邻域后，人工分层的一致性和局部区分度如何变化？我先用表达聚类建立基线，与人工分层对照并选定 L5/L6，再用反卷积与空间通讯模型解释局部信号。报告直接读取已导出的表与图。
+
+# 数据与质控
+
+两张切片来自 Maynard 等人的公开人脑背外侧前额叶皮层（DLPFC）数据。151507 从 `spatialLIBD::fetch_data(type = "spe")` 按 `sample_id` 提取，并将 `spatialLIBD` 列存为 `ground_truth`。151673 由 `STexampleData::Visium_humanDLPFC()` 提供，使用对象已有的 `ground_truth`。人工标注覆盖皮层 L1–L6 和白质（WM）。经典 Visium 的 spot 是带条形码的 RNA 捕获区域，直径 55 µm，相邻中心相距 100 µm。一个 spot 可以包含多种细胞的转录本。 [Maynard 等，2021](https://doi.org/10.1038/s41593-020-00787-0) · [spatialLIBD](https://research.libd.org/spatialLIBD/reference/fetch_data.html) · [STexampleData](https://bioconductor.org/packages/release/data/experiment/html/STexampleData.html) · [10x Visium 规格](https://www.10xgenomics.com/support/software/space-ranger/latest/getting-started/space-ranger-glossary)
+
+**过滤了多少 spot？** 02 先按 `in_tissue == 1` 保留组织内 spot，再对两张切片使用统一阈值。总 UMI **< 600**、检出基因数 **< 400** 或线粒体 UMI 占比 **> 28%**，满足任一条件即剔除。三个标记计数可重叠。保存的 `qc_spot_metrics.tsv` 包含组织内过滤前的指标及剔除标记。
+
+```{r qc-table}
+qc <- do.call(rbind, by_section("results/tables", "qc_summary.tsv",
+  "该切片的质控计数和保留率无法核实。",
+  c("sample_id", "input_spots", "tissue_spots", "low_umi", "low_genes",
+    "high_mito", "discarded", "retained")))
+if (NROW(qc)) {
+  show_table(with(qc, data.frame(
+    切片 = sample_id, 输入 = input_spots, 组织内 = tissue_spots,
+    低UMI = low_umi, 低基因数 = low_genes, 高线粒体 = high_mito, 质控剔除 = discarded,
+    最终保留 = retained, `保留 / 组织内` = pct(retained / tissue_spots),
+    `保留 / 输入` = pct(retained / input_spots), check.names = FALSE)),
+    "表 1 · 各切片的输入、组织判定和 spot 质控")
+  excluded <- qc[qc$input_spots > qc$tissue_spots, , drop = FALSE]
+  for (i in seq_len(nrow(excluded))) {
+    cat(sprintf("%s 输入对象先移除了 %s 个组织外 spot，因此以输入为分母的保留率低于组织内保留率。\n\n",
+      excluded$sample_id[i], excluded$input_spots[i] - excluded$tissue_spots[i]))
+  }
+}
+```
+
+```{r qc-maps}
+cat('<div class="qc-grid">\n')
+saved_figure("results/figures/151507/qc_discard_spatial.png",
+  "图 1a · 151507 组织内 spot 的 QC 空间分布。红色为触发至少一项阈值而剔除的 spot，灰色为保留 spot。",
+  "151507 组织内保留和剔除 spot 的坐标图")
+saved_figure("results/figures/151673/qc_discard_spatial.png",
+  "图 1b · 151673 组织内 spot 的 QC 空间分布。红色为触发至少一项阈值而剔除的 spot，灰色为保留 spot。",
+  "151673 组织内保留和剔除 spot 的坐标图")
+cat('</div>\n\n')
+```
+
+**观察与解释。** 151507 的剔除点成团出现在图中左侧边缘和上部，也散布在内部。151673 的剔除点较少，图上方有小簇，内部和右侧边缘仍有散点。边缘组织覆盖程度、局部 RNA 保存或捕获效率都可能影响这些指标。现有坐标图与 QC 指标只定位了异常点，具体成因需要配准的组织学或实验质控记录。
+
+# 表达聚类与人工分层
+
+**表达本身能恢复哪些层？** 03 对两张切片分别做文库大小归一化，去掉线粒体基因后选约 10% 的高变基因（HVG），用 50 个主成分构建表达邻接图，并以 10 个邻居、`resolution = 1` 做 Leiden 聚类，随机种子为 123。UMAP 用于展示，聚类使用 PCA 空间。人工分层和组织坐标用于对照，簇编号仅在对应切片内有效。
+
+```{r counts}
+counts <- by_section("results/layer_evaluation", "cluster_layer_counts.tsv",
+  "该切片的簇×层计数和示例占比无法核实。", c("cluster", "layer", "n"))
+examples <- data.frame(
+  id = rep(ids, c(3, 4)), cluster = c(3, 4, 4, 3, 3, 5, 5),
+  layer = c("L1", "L5", "L6", "WM", "L6", "L5", "L6")
+)
+example_rows <- lapply(seq_len(nrow(examples)), function(i) {
+  e <- examples[i, ]
+  d <- counts[[e$id]]
+  if (!NROW(d)) return(NULL)
+  n <- sum(d$n[d$cluster == e$cluster & d$layer == e$layer])
+  cluster_n <- sum(d$n[d$cluster == e$cluster])
+  layer_n <- sum(d$n[d$layer == e$layer])
+  if (!cluster_n || !layer_n) return(NULL)
+  data.frame(切片 = e$id, 表达簇 = e$cluster, 人工层 = e$layer, 交集spot数 = n,
+    `该簇中有人工标注的 spot` = sprintf("%s / %s（%s）", n, cluster_n, pct(n / cluster_n)),
+    `该人工层的 spot` = sprintf("%s / %s（%s）", n, layer_n, pct(n / layer_n)),
+    check.names = FALSE)
+})
+example_table <- do.call(rbind, example_rows)
+if (NROW(example_table)) {
+  show_table(example_table, "表 2 · 选定簇与人工层的交集，分别按簇和按层取分母")
+}
+for (id in ids) {
+  d <- counts[[id]]
+  if (!NROW(d)) next
+  d$layer <- factor(d$layer, levels = layers)
+  n <- xtabs(n ~ cluster + layer, d)
+  cat(sprintf("\n<details><summary>%s 完整簇×层列联表</summary>\n\n", id))
+  show_table(data.frame(表达簇 = rownames(n), unclass(n), check.names = FALSE),
+             paste(id, "通过 QC 且有人工标注的 spot 计数"))
+  cat("</details>\n\n")
+}
+```
+
+```{r expression-maps}
+for (i in seq_along(ids)) {
+  id <- ids[i]
+  saved_figure(file.path("results/layer_evaluation", id, "cluster_vs_layer.png"),
+    sprintf("图 2%s · %s 通过 QC 的 spot 在相同组织坐标上的对照。左为表达 Leiden 簇，右为人工分层。右图灰色 NA 表示缺少人工层标签。", letters[i], id),
+    paste(id, "表达簇和人工分层的坐标对照图"))
+}
+```
+
+**观察与解释。** 151507 的簇 3 沿图上缘对应成片 L1，表 2 同时显示较高的簇内 L1 占比与 L1 覆盖率。簇 4 跨过 L5 和 L6。151673 的簇 3 集中在图左下的 WM 与相邻 L6 区域，覆盖大部分白质，也包含较多 L6 spot。簇 5 同时覆盖两层的一部分。表达聚类能定位部分解剖区域，层内表达异质性与跨层共享的表达特征都可能影响一簇对应一层的程度。
+
+# 为什么聚焦 L5/L6
+
+**哪些相邻人工层共享表达簇？** 05 在每张切片内，以各人工层自身的 spot 总数为分母。对层 A、B，分别求每个表达簇 k 中的层内比例 p(A,k) 与 p(B,k)，再对各簇的较小比例求和，即 **Σₖ min[p(A,k), p(B,k)]**。0 表示两层落在完全不相交的簇，1 表示两层在簇中的分布完全相同。该值衡量分布相似性，聚类结果在这里作为未映射到层标签的分组。
+
+```{r layer-overlap}
+overlap <- result(file.path("results/section_comparison", comparison_id, "adjacent_layer_overlap.tsv"),
+  "相邻层重叠度及 L5/L6 的相对位置无法核实。",
+  c("section", "pair", "n_a", "n_b", "overlap"))
+if (NROW(overlap)) {
+  pairs <- paste(head(layers, -1), tail(layers, -1), sep = "/")
+  wide <- data.frame(相邻层对 = pairs, check.names = FALSE)
+  for (id in ids) {
+    d <- overlap[overlap$section == id, ]
+    wide[[id]] <- dec(d$overlap[match(pairs, d$pair)])
+  }
+  show_table(wide, "表 3 · 基于表达簇分布计算的相邻层重叠度")
+  for (id in ids) {
+    d <- overlap[overlap$section == id & is.finite(overlap$overlap), ]
+    focus <- d[d$pair == "L5/L6", ]
+    if (!nrow(focus)) next
+    best <- d[which.max(d$overlap), ]
+    cat(sprintf("- **%s** 的 L5/L6 重叠度为 **%s**（L5 分母 %s，L6 分母 %s）。该切片重叠度最高的层对为 %s（%s）。\n",
+      id, dec(focus$overlap), focus$n_a, focus$n_b, best$pair, dec(best$overlap)))
+  }
+  cat("\n")
+}
+```
+
+```{r expression-focus-map}
+saved_figure(file.path("results/section_comparison", comparison_id, "L5_L6_spatial_comparison.png"),
+  "图 3 · 上行 151673，下行 151507。左列按人工 L5/L6 着色，右列在相同坐标按表达簇着色。灰色为其他通过 QC 的 spot。",
+  "两张切片的人工 L5/L6 边界及局部表达簇")
+```
+
+**观察与解释。** 06 显示 151507 的 L5/L6 形成斜向相邻带，多个表达簇贯穿人工边界。151673 的深层区域呈弯曲形，部分簇沿边界两侧偏向某一层，同时仍有簇跨层。L4/L5 在两张切片中都高度共享表达簇。L5/L6 在 151507 的表达簇共享尤为明显，在 151673 已出现较清楚的空间分化。因此可以用同一对人工层对照两种不同强度的表达重叠，再检验引入空间邻域后各自如何变化。
+
+# BANKSY 对全切片和 L5/L6 的影响
+
+**加入邻域后，两种尺度上的分层能否改善？** 07 对两张切片分别复用 03 的 HVG、归一化因子和通过 QC 的 spot，结合 spot 自身表达与组织邻域表达特征做 BANKSY。脚本启用了角向 Gabor 特征（AGF），`k_geom = 18`，降到 50 个主成分，并以 10 个图邻居做 Leiden。保存的指标表和两个 BANKSY 对象的参数记录一致，最终参数为 **`lambda = 0.2`、`resolution = 0.05`**。 [Singhal 等，BANKSY](https://doi.org/10.1038/s41588-024-01664-3)
+
+两种方法在每张切片同一批有人工标注的 spot 上计算全切片 adjusted Rand index（ARI）。ARI 对随机分组的一致性作校正，越接近 1 表示分组越一致。局部评价继续用表 3 的 L5/L6 重叠度，数值下降表示两层的簇分布更容易区分。
+
+```{r banksy-comparison}
+banksy_dir <- file.path("results/banksy", comparison_id)
+metrics <- result(file.path(banksy_dir, "method_comparison.tsv"),
+  "全切片 ARI 与 L5/L6 重叠度的并列对照受影响。",
+  c("section", "method", "lambda", "resolution", "n_total", "n_evaluated",
+    "n_clusters_all", "ARI", "overlap_L5_L6"))
+metric_table <- NULL
+if (NROW(metrics)) {
+  metric_table <- do.call(rbind, lapply(ids, function(id) {
+    a <- subset(metrics, section == id & method == "Leiden")
+    b <- subset(metrics, section == id & method == "BANKSY")
+    if (!NROW(a) || !NROW(b)) return(NULL)
+    data.frame(切片 = id, `参与评估 / 通过QC` = sprintf("%s / %s", a$n_evaluated, a$n_total),
+      `ARI Leiden` = dec(a$ARI), `ARI BANKSY` = dec(b$ARI), `ARI 变化` = signed(b$ARI - a$ARI),
+      `重叠度 Leiden` = dec(a$overlap_L5_L6), `重叠度 BANKSY` = dec(b$overlap_L5_L6),
+      `重叠度变化` = signed(b$overlap_L5_L6 - a$overlap_L5_L6), check.names = FALSE)
+  }))
+  if (NROW(metric_table)) show_table(metric_table,
+    "表 4 · 同一批人工标注 spot 的方法比较，变化为 BANKSY 减去表达 Leiden")
+}
+```
+
+```{r banksy-focus-map}
+saved_figure(file.path(banksy_dir, "L5_L6_spatial_comparison.png"),
+  "图 4 · 上行 151673，下行 151507。各行从左到右为人工层、表达 Leiden 和 BANKSY。三列均仅为人工 L5/L6 spot 着色，其余通过 QC 的 spot 显示为灰色。簇编号在每种方法和切片内独立。",
+  "两张切片的 L5/L6 人工边界、表达 Leiden 与 BANKSY 对照")
+```
+
+**全切片。** 两张切片的 ARI 都上升，151507 的增幅更大。这个比较控制了评估对象与指标，最终的特征表示、聚类分辨率和簇数均有变化。因此可将差值解读为两套聚类流程的表现差异，空间邻域特征的独立贡献需要控制这些设置后再评估。
+
+```{r local-banksy-observations}
+contributions <- by_section("results/banksy", "L5_L6_cluster_contributions.tsv",
+  "无法核实哪些 BANKSY 簇贡献了局部重叠。",
+  c("method", "cluster", "n_L5", "n_L6", "overlap_contribution"))
+for (id in ids) {
+  d <- contributions[[id]]
+  if (!NROW(d)) next
+  d <- d[d$method == "BANKSY" & d$overlap_contribution > 0, ]
+  d <- head(d[order(-d$overlap_contribution), ], 2)
+  if (!nrow(d)) next
+  text <- sprintf("簇 %s 同时含 %s 个 L5 和 %s 个 L6 spot（重叠度贡献 %s）",
+    d$cluster, d$n_L5, d$n_L6, dec(d$overlap_contribution))
+  cat(sprintf("- **%s 局部。** %s。\n", id, paste(text, collapse = "，")))
+}
+cat("\n")
+```
+
+**局部解读。** 151507 的 BANKSY 图出现片内更连续的区域，局部重叠度小幅下降，但两个大簇仍跨过人工边界。151673 的 BANKSY 簇 2 占据图中右侧较长的弧段并跨两层，使局部区分度下降。全切片 ARI 与 L5/L6 重叠度对同一切片可以给出不同方向的变化。
+
+# RCTD 反卷积与深层细胞组成
+
+**L5、L6 和白质有哪些组成差异？** 09 使用 LIBD 的 DLPFC snRNA-seq 参考 `sce_DLPFC_annotated`，读取粗粒度标签 `cellType_broad_hc`，去掉缺失标签与 `Ambiguous`。已保存的参考包含 77,604 个核，其中 56,447 个具备这七类有效标签。脚本用 Ensembl ID 对齐两张切片和参考的共有基因，保留对齐前的总 UMI，以种子 123 将参考按每类至多 500 个核抽样，供两张切片分别执行 `spacexr` 的 RCTD `full` 模式。 [LIBD 参考数据及标签](https://github.com/LieberInstitute/Human_DLPFC_Deconvolution) · [Cable 等，RCTD](https://doi.org/10.1038/s41587-021-00830-w)
+
+按切片内 barcode 将 RCTD 权重与人工标签匹配。对每个具有有效权重的 spot，把七类权重除以其总和。层均值是层内有效 spot 的等权平均，权重不可用的 spot 不进入分母。下表给出模型估计权重的百分比，便于比较组成。
+
+```{r rctd-table}
+rctd <- result("results/RCTD/cell_type_proportions_by_layer.tsv",
+  "L5、L6 和 WM 的平均细胞类型权重无法核实。",
+  c("section", "layer", "cell_type", "n_spots", "n_estimated", "mean_weight"))
+if (NROW(rctd)) {
+  for (i in seq_along(ids)) {
+    id <- ids[i]
+    d <- rctd[rctd$section == id, ]
+    if (!nrow(d)) next
+    denom <- d[d$cell_type == "Oligo", ]
+    denom <- denom[match(focus_layers, denom$layer), ]
+    wide <- data.frame(人工层 = focus_layers,
+      `有估计 / 本层spot` = sprintf("%s / %s", denom$n_estimated, denom$n_spots),
+      check.names = FALSE)
+    for (type in types) {
+      z <- d[d$cell_type == type, ]
+      wide[[type]] <- pct(z$mean_weight[match(focus_layers, z$layer)])
+    }
+    show_table(wide, sprintf("表 5%s · %s 深层皮层和白质的 RCTD 平均估计权重", letters[i], id))
+    cat(sprintf("**%s。** Oligo 的估计均值从 L5 %s 到 L6 %s，再到 WM %s。Excit 在 L5 与 L6 中权重最高（分别为 %s 和 %s），在 WM 为 %s。\n\n",
+      id, wide$Oligo[1], wide$Oligo[2], wide$Oligo[3],
+      wide$Excit[1], wide$Excit[2], wide$Excit[3]))
+  }
+}
+```
+
+Astro 为星形胶质细胞，EndoMural 为内皮及血管壁相关细胞，Micro 为小胶质细胞，Oligo 为少突胶质细胞，OPC 为少突胶质前体，Excit 和 Inhib 分别为兴奋性与抑制性神经元。
+
+```{r oligo-map}
+saved_figure("results/RCTD/oligo_spatial_comparison.png",
+  "图 5 · 左列 151507，右列 151673。上行为人工分层，下行为每个 spot 的 Oligo 估计比例。两张切片的 Oligo 图共用 0–100% 色标，黄绿色表示较高比例。",
+  "同色标下两张切片的 Oligo 权重及其与人工白质位置的对应")
+```
+
+**观察与解释。** 两张切片中，Oligo 高权重 spot 均集中在 WM 区域，151673 的高权重区域更显眼。两张切片的层均值都表现为 L5 < L6 < WM，151673 的 L5 到 L6 差异幅度更大。这与深层 spot 向白质过渡时出现的组成变化相符。L5 与 L6 同时保有较高的 Excit 权重，共享的粗粒度组成是两层共享表达簇的一种可能解释，当前结果无法量化它在聚类重叠中的贡献。
+
+## 空间表达的补充线索
+
+08 在每张切片上用最近邻距离中位数的 1.25 倍定义邻域，采用等权邻接，对在至少 1% spot 有 3 个或更多原始计数的基因计算归一化表达的 Moran’s I。两张切片按共享 Ensembl ID 比较排名，并探索 L6 减 L5 的平均表达差在两张切片中方向一致的基因。
+
+```{r svg-summary}
+svg <- result("results/SVG/cross_section_summary.tsv",
+  "空间变异基因在两张切片中的共同排名无法核实。",
+  c("n_shared_genes", "spearman_rho", "top_rank_cutoff", "n_top_in_both"))
+if (NROW(svg)) {
+  cat(sprintf("在 %s 个同时可打分的基因中，Moran’s I 的 Spearman 相关为 %s，%s 个基因在两张切片都排入这批共享基因的前 %s 名。\n\n",
+    svg$n_shared_genes, dec(svg$spearman_rho), svg$n_top_in_both, svg$top_rank_cutoff))
+}
+markers <- result("results/SVG/marker_layer_summary.tsv",
+  "MOBP 与 PCP4 的分层表达线索无法核实。", c("gene_symbol", "section", "layer", "mean_logcounts"))
+if (NROW(markers)) {
+  d <- markers[markers$layer %in% focus_layers & markers$gene_symbol %in% c("MOBP", "PCP4"), ]
+  show_table(data.frame(基因 = d$gene_symbol, 切片 = d$section, 人工层 = d$layer,
+    平均logcounts = dec(d$mean_logcounts)), "表 6 · 深层与 WM 中的示例基因表达均值")
+}
+```
+
+MOBP 的均值沿 L5、L6、WM 递增，与 Oligo 权重的空间模式相符。PCP4 在两张切片的 L5 均值都高于 L6，提示两层仍有可探索的表达差异。两种基因结果和反卷积均来自同一批 Visium 表达数据，证据属于探索性对照。
+
+# SpatialCellChat 的候选通讯
+
+**L5/L6 有哪些值得验证的发送者、接收者和位置？** 10 对每张切片具有有效 RCTD 权重的 spot 拟合全切片模型。用 03 的 size factor 对合并同名基因后的计数做 log 归一化，从人类 CellChatDB 的 `Secreted Signaling` 筛选候选。用经典 Visium 100 µm 的 spot 间距估算像素尺度，设置 250 µm 的通讯距离参数和 27.5 µm 容差。全切片细胞类型汇总使用完整 RCTD 权重，进行 100 次置换，并以模型分数为正、名义 p < 0.05 筛选候选。 [SpatialCellChat](https://github.com/jinworks/SpatialCellChat)
+
+局部汇总从**全切片模型**提取两个端点都在人工 L5/L6 的异 spot 边，按发送端和接收端各自的细胞类型权重加权后求和。按 L5/L6 的四种方向分组，可以判断候选以层内还是跨层边为主。脚本优先选择两张切片均有局部得分的同一候选，并优先考虑涉及 Oligo 的异细胞类型候选。
+
+```{r communications}
+chat_dir <- "results/CellChat"
+chat <- result(file.path(chat_dir, "l5_l6_selected_candidates.tsv"),
+  "无法确认候选、细胞方向或两张切片的一致性。",
+  c("section", "source", "target", "interaction", "ligand", "receptor",
+    "prob", "p_value", "candidate", "l5_l6_score"))
+if (NROW(chat)) {
+  chat <- chat[chat$candidate %in% TRUE & is.finite(chat$l5_l6_score) & chat$l5_l6_score > 0, ]
+}
+l6_primary <- character()
+if (NROW(chat)) {
+  chat <- chat[order(match(chat$section, ids)), ]
+  show_table(with(chat, data.frame(切片 = section, 发送 = source, 配体 = ligand,
+    受体 = receptor, 接收 = target, 全切片分数 = dec(prob, 5),
+    全切片名义p值 = p_value, 局部加权和 = dec(l5_l6_score, 2))),
+    "表 7 · 全切片模型筛选且具有 L5/L6 局部支持的候选")
+  for (i in seq_len(nrow(chat))) {
+    candidate <- chat[i, ]
+    path <- file.path(chat_dir, candidate$section, "l5_l6_direction_scores.tsv")
+    d <- result(path, "该切片的层内与跨层方向无法定位。",
+      c("interaction", "source", "target", "from_layer", "to_layer", "weighted_sum"))
+    if (!NROW(d)) next
+    d <- d[d$interaction == candidate$interaction & d$source == candidate$source &
+             d$target == candidate$target, ]
+    if (!nrow(d) || sum(d$weighted_sum) <= 0) {
+      mark_gap(path, "当前候选缺少有效的局部方向汇总。")
+      next
+    }
+    fraction <- d$weighted_sum / sum(d$weighted_sum)
+    top <- which.max(fraction)
+    if (candidate$interaction == "PSAP_GPR37" && candidate$source == "Excit" &&
+        candidate$target == "Oligo" && d$from_layer[top] == "L6" && d$to_layer[top] == "L6") {
+      l6_primary <- c(l6_primary, candidate$section)
+    }
+    cat(sprintf("**%s。** 最大贡献来自 %s → %s，占局部总加权分数的 **%s**。两种跨层方向合计占 %s。\n\n",
+      candidate$section, d$from_layer[top], d$to_layer[top], pct(fraction[top]),
+      pct(sum(fraction[d$from_layer != d$to_layer]))))
+  }
+  saved_figure(file.path(chat_dir, "l5_l6_spatial_communication.png"),
+    "图 6 · 每列对应切片，上行为发送端得分，下行为接收端得分。仅显示人工 L5/L6 中的局部端点，其余模型 spot 为灰色。色标用各切片的发送端和接收端共同最大值归一到 0–1，适用于查看切片内部的位置。",
+    "两张切片中候选通讯的 L5/L6 局部发送端和接收端空间得分图")
+} else if (is.null(chat)) {
+  cat("选定候选表不可用，无法核实符合条件的局部候选。\n\n")
+} else {
+  cat("现有表没有达到全切片筛选阈值且局部加权和为正的候选。\n\n")
+}
+```
+
+```{r communication-interpretation}
+observed <- if (NROW(chat)) chat[chat$source == "Excit" & chat$target == "Oligo" &
+  chat$interaction == "PSAP_GPR37", ] else NULL
+shared_candidate <- NROW(observed) > 0 && setequal(observed$section, ids)
+if (shared_candidate) {
+  cat("**观察与解释。** 两张切片均提示兴奋性神经元通过配体 PSAP 和受体 GPR37 向少突胶质细胞的潜在通讯。全切片名义 p 值在表中记为 0，反映有限次置换下的保存值。局部加权和受可用边、表达与细胞权重影响。局部结果来自已拟合模型的空间汇总，尚无局部显著性检验。\n\n")
+}
+```
+
+# 结论与证据边界
+
+```{r conclusions}
+findings <- character()
+if (all(vapply(counts, NROW, integer(1)) > 0) && NROW(overlap)) {
+  findings <- c(findings, paste("表达聚类恢复了部分有明确空间位置的层区，但两张切片均有跨层共享簇。",
+    "151507 的 L5/L6 表达簇重叠尤其高，因此用它与局部分化较清楚的 151673 对照。"))
+}
+if (NROW(metric_table) == length(ids)) {
+  findings <- c(findings, "在当前参数下，BANKSY 提升了两张切片的全切片 ARI。局部 L5/L6 在 151507 略易区分，在 151673 更难区分。")
+}
+if (NROW(rctd) && setequal(rctd$section, ids)) {
+  findings <- c(findings, "两张切片的 RCTD 都显示 Oligo 权重由 L5 到 L6 再到白质上升。")
+}
+if (shared_candidate) {
+  finding <- "两张切片均得到 Excit → Oligo（PSAP–GPR37）候选，提示深层皮层的潜在通讯。"
+  if (setequal(l6_primary, ids)) finding <- paste0(finding, "局部加权贡献均以人工 L6 层内为主。")
+  findings <- c(findings, finding)
+}
+if (length(findings)) cat(paste0(seq_along(findings), ". ", findings, "\n"), "\n", sep = "")
+```
+
+这些结果来自两个组织切片，尚不能估计跨供体变异或推广到整个 DLPFC。Visium spot 混合细胞的表达，人工层边界也依赖标注。RCTD 权重依赖参考标签、模型与测序平台，通讯分数依赖表达、空间距离、候选数据库和 RCTD 权重。要确认细胞数量或配体–受体活性，需要独立成像、蛋白定位或功能验证。
+
+## 现有产物与待验证问题
+
+```{r evidence-gaps}
+if (length(gaps)) cat(paste(unique(gaps), collapse = "\n"), "\n\n") else
+  cat("正文使用的六项分析所需结果表与代表图均已保存。\n\n")
+grid <- file.path("results/banksy", ids, "parameter_grid_metrics.tsv")
+missing_grid <- grid[!file.exists(file.path(root, grid))]
+if (length(missing_grid)) {
+  cat(sprintf("- 当前缺少 %s，无法从保存结果判断 BANKSY 的参数敏感性。\n",
+    paste(sprintf("`%s`", missing_grid), collapse = " 和 ")))
+}
+```
+
+- QC 图可核实剔除点的位置，当前缺少逐点对照的组织学判读或实验记录，无法归因。
+- 现有 RCTD 结果缺少与同切片独立细胞计数的对照，权重的绝对准确性尚未验证。
+- SpatialCellChat 输出缺少局部推断检验、多重检验校正和独立功能证据。候选仅支持后续验证。

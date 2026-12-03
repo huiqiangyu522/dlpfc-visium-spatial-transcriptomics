@@ -1,0 +1,2 @@
+section	method	median_nearest_px	um_per_pixel	min_nearest_um	median_nearest_um	interaction_range_um	tolerance_um	model_scale_distance
+151673	Visium 100 um spot pitch	137.003649586425	0.729907563060337	99.9973361392662	100	250	27.5	0.015

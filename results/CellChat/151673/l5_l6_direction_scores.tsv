@@ -1,0 +1,5 @@
+section	interaction	source	target	from_layer	to_layer	n_spot_links	weighted_sum
+151673	PSAP_GPR37	Excit	Oligo	L5	L5	331	1.65166926195783
+151673	PSAP_GPR37	Excit	Oligo	L6	L5	42	0.170063493320947
+151673	PSAP_GPR37	Excit	Oligo	L5	L6	16	0.0650436386862281
+151673	PSAP_GPR37	Excit	Oligo	L6	L6	971	8.65597208239649

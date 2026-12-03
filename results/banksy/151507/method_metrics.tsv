@@ -1,0 +1,3 @@
+section	method	lambda	resolution	n_total	n_evaluated	n_unannotated	n_clusters_all	n_clusters_evaluated	n_L5	n_L6	ARI	overlap_L5_L6
+151507	Leiden	NA	NA	4156	4151	5	6	6	672	486	0.319553252518752	0.887125220458554
+151507	BANKSY	0.2	0.05	4156	4151	5	10	9	672	486	0.436946794343245	0.827821869488536

@@ -1,0 +1,7 @@
+/data/
+/work/
+/.Rproj.user/
+.DS_Store
+__MACOSX/
+/results/CellChat/*/spatialcellchat.rds
+/results/figures/banksy_spatial_comparison.png

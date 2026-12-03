@@ -1,0 +1,3 @@
+section	source	target	interaction	ligand	receptor	pathway	prob	p_value	candidate	l5_l6_score	key	rank
+151507	Excit	Oligo	PSAP_GPR37	PSAP	GPR37	PSAP	0.00286773063902766	0	TRUE	8.29475226628881	Excit|Oligo|PSAP_GPR37	82
+151673	Excit	Oligo	PSAP_GPR37	PSAP	GPR37	PSAP	0.00455482026094943	0	TRUE	10.5427484763615	Excit|Oligo|PSAP_GPR37	81
