@@ -1,0 +1,3 @@
+section	root_barcode	alternative_root_barcode	orientation_L1_to_WM	alternative_orientation_L1_to_WM	n_spots	n_finite_score	n_annotated_with_score	n_L5_with_score	n_L6_with_score	spearman_manual_layer_order	fraction_L6_score_above_L5	n_L5_L6_with_distance_and_score	spearman_L5_L6_boundary_distance	spearman_alternative_root
+151507	CTGCCTTTAATACCTT-1	GAGCATCAACAACTTG-1	flipped	flipped	4156	4156	4151	672	486	0.960212283729812	0.8099800362531844	1158	0.6282881298692417	0.999999686684288
+151673	TTCTCTTACAGGTGAT-1	TGTTTCTGAAGCGTGC-1	flipped	flipped	3614	3614	3586	671	690	-0.40028534806123933	0.05445689971705652	1361	-0.8754833942350467	0.9999523433916803

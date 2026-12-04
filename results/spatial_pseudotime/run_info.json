@@ -1,0 +1,27 @@
+{
+  "sections": [
+    "151507",
+    "151673"
+  ],
+  "seed": 42,
+  "epochs_limit": 150,
+  "n_top_genes": 3000,
+  "torch_threads": 4,
+  "spatial_neighbors": 10,
+  "diffusion_neighbors": 20,
+  "latent_dimensions": 50,
+  "spatial_regularization_strength": 0.1,
+  "regularization_acceleration": false,
+  "boundary_table": "results/boundary_gradient/spot_gradients.tsv",
+  "versions": {
+    "SpaceFlow": "1.0.4",
+    "scanpy": "1.11.5",
+    "anndata": "0.13.4",
+    "torch": "2.9.1",
+    "torch-geometric": "2.8.1",
+    "networkx": "2.8.8",
+    "gudhi": "3.13.0",
+    "numpy": "2.5.5",
+    "scipy": "1.18.1"
+  }
+}

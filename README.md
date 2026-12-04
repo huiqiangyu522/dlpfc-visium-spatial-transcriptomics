@@ -1,6 +1,6 @@
 # 人脑 DLPFC 的 Visium 空间转录组分析
 
-本项目分析人脑背外侧前额叶皮层（DLPFC）的 **151507** 和 **151673** 两张 Visium 切片。我先用表达聚类检验公开人工分层能在多大程度上从转录组中恢复，再比较引入空间邻域后的聚类结果，并从细胞组成和候选通讯两个角度解读深层皮层。
+本项目分析人脑背外侧前额叶皮层（DLPFC）的 **151507** 和 **151673** 两张 Visium 切片。我用人工分层评估表达 Leiden 与 BANKSY 聚类，聚焦 L5/L6 的细胞组成和潜在通讯，再用边界距离与 SpaceFlow 拟空间顺序查看深层皮层的连续变化。
 
 [下载单文件 HTML 报告](reports/spatial_report.html) · [查看 R Markdown 源文件](reports/spatial_report.Rmd)
 
@@ -9,6 +9,8 @@
 - **表达聚类能定位部分层区。** 151507 的簇 3 中有 730/770 个 spot 标注为 L1。按各人工层内部的表达簇分布计算，L5/L6 的重叠度在 151507 为 **0.887**，是该切片最高的相邻层对，在 151673 为 **0.424**。两张切片都存在跨层共享簇，差异的幅度使这个局部值得对照。
 - **BANKSY 的全切片和局部表现不同。** 用同一批有人工标注的 spot 和同一评估口径比较，BANKSY 使 151507 的 ARI 从 **0.320 升至 0.437**，151673 从 **0.333 升至 0.373**。L5/L6 重叠度在 151507 降至 **0.828**，在 151673 升至 **0.701**。
 - **深层细胞组成的方向一致。** RCTD 估计的少突胶质细胞（Oligo）平均权重在两张切片均从 L5 到 L6 再到白质（WM）递增。SpatialCellChat 在两张切片均给出 **Excit → Oligo（PSAP–GPR37）** 候选，L5/L6 局部加权分数主要来自 L6 内部，提示潜在通讯。
+- **Oligo 在 L6/白质边界附近的变化更明显。** 以边界两侧最近的 100 µm 分箱对照，两张切片的 Oligo 平均估计权重在 L5/L6 交界只增加约 **1 个百分点**，在 L6/白质交界增加约 **4–5 个百分点**。分箱曲线也显示 151673 的 Oligo 和 MOBP 信号在到达白质前已上升。 [距离图](results/boundary_gradient/boundary_distance_maps.png) · [梯度图](results/boundary_gradient/boundary_feature_trends.png)
+- **拟空间顺序对两张切片的表现不同。** SpaceFlow 分数与人工层序的 Spearman 相关在 151507 为 **0.960**、151673 为 **−0.400**。151673 的 L6 分数低于 L5，进入白质后回升，说明这次拟合得到的顺序在该切片呈非单调变化。 [拟空间顺序图](results/spatial_pseudotime/pseudospatial_diagnostics.png)
 
 ![两张切片的 L5/L6 人工层、表达 Leiden 和 BANKSY 聚类](results/banksy/151673_vs_151507/L5_L6_spatial_comparison.png)
 
@@ -21,13 +23,15 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `scripts/` | 从数据加载、质控到反卷积和空间通讯的 R 脚本 |
+| `scripts/` | 01–11 为 R 脚本，12 为 SpaceFlow 的 Python 脚本 |
 | `work/` | 两张切片的各阶段 RDS、RCTD 拟合对象及参考压缩包 |
 | `data/reference/` | 解压后的 snRNA-seq 参考和 RCTD 模型缓存 |
 | `results/tables/`、`results/figures/` | 质控和表达聚类的表与图 |
 | `results/layer_evaluation/`、`results/section_comparison/` | 簇×层计数、相邻层重叠度及 L5/L6 表达簇定位 |
 | `results/banksy/`、`results/SVG/` | 空间聚类比较、Moran’s I 排名及候选基因 |
 | `results/RCTD/`、`results/CellChat/` | spot 权重、分层组成及通讯候选与空间汇总 |
+| `results/boundary_gradient/` | 有符号边界距离、距离分箱与基因表达及 Oligo 权重趋势 |
+| `results/spatial_pseudotime/` | 逐 spot 拟空间分数、层序对照指标、诊断图及运行参数 |
 | `reports/` | R Markdown 源文件及独立 HTML 报告 |
 
 ## 运行顺序
@@ -58,9 +62,18 @@ Rscript scripts/08_Spatially_Variable_Genes.R
 Rscript scripts/10_CellChat.R 151507 151673
 ```
 
+5. **11** 用 03 的表达对象、04 的人工层与坐标、09 的 RCTD 权重计算 L5/L6 和 L6/WM 的边界梯度。**12** 用 03 的原始计数和空间坐标分别拟合两张切片，再与 04 的人工层序和 11 的有符号距离比较。
+
+```sh
+Rscript scripts/11_boundary_gradient.R 151507 151673
+python scripts/12_spatial_pseudotime.py 151507 151673
+```
+
+12 需要已激活的 Python 3.12 环境及可调用的 `Rscript`。安装命令见脚本开头。训练使用表达和坐标，人工层用于统一分数的展示方向并做事后对照。运行设置记录在 `run_info.json`。 [脚本与依赖](scripts/12_spatial_pseudotime.py) · [运行记录](results/spatial_pseudotime/run_info.json) · [SpaceFlow](https://github.com/hongleir/SpaceFlow)
+
 ## 重新渲染报告
 
-从根目录运行下列命令。报告依赖 R、`rmarkdown`、`knitr`、Pandoc 及 `results/` 中的现有表和图。
+从根目录运行下列命令。报告依赖 R、`rmarkdown`、`knitr`、`jsonlite`、Pandoc 及 `results/` 中已保存的表、图和运行记录。渲染只读这些产物。
 
 ```sh
 Rscript -e 'rmarkdown::render("reports/spatial_report.Rmd", knit_root_dir = normalizePath("."))'
@@ -73,4 +86,4 @@ RSTUDIO_PANDOC="/Applications/RStudio.app/Contents/Resources/app/quarto/bin/tool
   Rscript -e 'rmarkdown::render("reports/spatial_report.Rmd", knit_root_dir = normalizePath("."))'
 ```
 
-渲染生成 `reports/spatial_report.html`，下载后可直接用浏览器打开。分析基于两张切片和 spot 级混合表达，细胞组成和通讯均为计算推断。
+渲染生成 `reports/spatial_report.html`，下载后可直接用浏览器打开。分析基于两张成年脑切片和 spot 级混合表达。拟空间分数表示切片内顺序，发育或分化时序需要独立的时间或谱系证据。

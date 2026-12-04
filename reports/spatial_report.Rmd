@@ -104,7 +104,7 @@ pct <- function(x) paste0(dec(100 * x, 1), "%")
 signed <- function(x) sprintf("%+.3f", x)
 ```
 
-**分析问题。** 仅用表达信息可以恢复哪些人工标注的皮层区？两张切片的 L5/L6 表达簇共享程度有何不同？加入空间邻域后，人工分层的一致性和局部区分度如何变化？我先用表达聚类建立基线，与人工分层对照并选定 L5/L6，再用反卷积与空间通讯模型解释局部信号。报告直接读取已导出的表与图。
+**分析问题。** 仅用表达信息可以恢复哪些人工标注的皮层区？两张切片的 L5/L6 表达簇共享程度有何不同？加入空间邻域后，人工分层的一致性和局部区分度如何变化？我用表达聚类建立基线并选定 L5/L6，用反卷积与通讯模型解释深层信号，再以边界距离和拟空间顺序分别考察连续变化。报告直接读取已导出的表、图和运行记录。
 
 # 数据与质控
 
@@ -415,6 +415,136 @@ if (shared_candidate) {
 }
 ```
 
+# 深层皮层的边界梯度
+
+**组成和表达变化发生在什么位置？** 层均值给出了 L5、L6 与白质的整体差异。第 11 步以 L5/L6 和 L6/WM 两条人工分层边界为参照，查看每个 spot 的少突胶质细胞（Oligo）权重与 MOBP、PCP4 表达随距离如何变化。用组织边界定义距离轴的思路也用于空间表达梯度分析。 [SPATA2 边界距离方法](https://themilolab.github.io/SPATA2/articles/using-spatial-annotations.html)
+
+在每张切片用最近邻中心距离的中位数估计 spot 间距，以其 **1.25 倍**定义空间邻接边。取连接指定人工层对的边中点作为边界，沿同侧邻接图计算各 spot 到最近边界中点的最短路径，并按经典 Visium 的 100 µm 中心间距换算距离。以 L5/L6 为零点时，L5 侧为负，L6 与 WM 为正。以 L6/WM 为零点时，灰质侧为负，白质侧为正。
+
+```{r boundary-qc}
+boundary_dir <- "results/boundary_gradient"
+boundary_qc <- result(file.path(boundary_dir, "boundary_qc.tsv"),
+  "无法核实两条边界的邻接边数和距离覆盖。",
+  c("section", "boundary", "n_boundary_edges", "n_spots", "n_reachable", "n_unreachable"))
+if (NROW(boundary_qc)) {
+  show_table(with(boundary_qc, data.frame(切片 = section, 边界 = boundary,
+    跨界相邻边 = n_boundary_edges, `有距离 / L5L6WM spot` = sprintf("%s / %s", n_reachable, n_spots),
+    不可达spot = n_unreachable, check.names = FALSE)),
+    "表 8 · 跨界相邻边与边界距离的覆盖情况")
+}
+```
+
+```{r boundary-map}
+saved_figure(file.path(boundary_dir, "boundary_distance_maps.png"),
+  "图 7 · 上行 151507，下行 151673，左右列分别以 L5/L6、L6/WM 为零点。深色小点标记跨界相邻边中点，蓝色和红色分别表示边界浅侧和深侧的图路径距离，背景灰点显示其余 spot。",
+  "两张切片的 L5/L6 和 L6/WM 人工边界及带符号的距离图")
+```
+
+按 **100 µm** 对带符号距离分箱。每个点为箱内的 spot 均值，只绘制两张切片各自达到 10 个有效 spot 的距离箱。Oligo 使用第 09 步的估计权重，两种标记基因采用与第 08 步一致的归一化表达。
+
+```{r boundary-trends}
+saved_figure(file.path(boundary_dir, "boundary_feature_trends.png"),
+  "图 8 · 两列对应不同边界，虚线为边界零点。三行分别是 RCTD Oligo 估计权重、MOBP 与 PCP4 归一化表达。颜色区分两张切片，点大小表示箱内有效 spot 数。",
+  "Oligo、MOBP 与 PCP4 沿两条边界带符号距离的分箱均值")
+```
+
+```{r boundary-near-summary}
+boundary_bins_path <- file.path(boundary_dir, "distance_bins.tsv")
+boundary_bins <- result(boundary_bins_path, "无法核实边界两侧的分箱均值。",
+  c("section", "boundary", "feature", "bin_lower_um", "bin_upper_um", "mean", "shared_support"))
+near_boundary <- NULL
+if (NROW(boundary_bins)) {
+  near <- subset(boundary_bins, shared_support & (bin_upper_um == 0 | bin_lower_um == 0))
+  features <- c("Oligo", "MOBP", "PCP4")
+  near_groups <- split(near, list(near$section, near$boundary), drop = TRUE)
+  near_boundary <- do.call(rbind, lapply(near_groups, function(d) {
+    before <- d[d$bin_upper_um == 0, ]
+    after <- d[d$bin_lower_um == 0, ]
+    if (!setequal(before$feature, features) || !setequal(after$feature, features)) return(NULL)
+    before <- before$mean[match(features, before$feature)]
+    after <- after$mean[match(features, after$feature)]
+    data.frame(切片 = d$section[1L], 边界 = d$boundary[1L],
+      `Oligo 估计权重` = paste(pct(before[1L]), "→", pct(after[1L])),
+      `Oligo 差值（百分点）` = sprintf("%+.1f", 100 * (after[1L] - before[1L])),
+      `MOBP logcounts` = paste(dec(before[2L], 2), "→", dec(after[2L], 2)),
+      `PCP4 logcounts` = paste(dec(before[3L], 2), "→", dec(after[3L], 2)),
+      check.names = FALSE)
+  }))
+  if (NROW(near_boundary)) {
+    near_boundary <- near_boundary[order(near_boundary$切片, near_boundary$边界), ]
+    show_table(near_boundary, "表 9 · 边界两侧最近的距离箱，箭头从浅侧指向深侧")
+  } else {
+    mark_gap(boundary_bins_path, "边界两侧缺少满足共同支持条件的分箱。")
+  }
+}
+```
+
+**观察与解释。** 两张切片在 L5/L6 交界附近的 Oligo 权重变化较小，随着向白质深入，升幅逐渐扩大。以 L6/WM 为参照时，151673 的 Oligo 权重和 MOBP 表达在灰质侧已上升，151507 的上升在白质侧更明显。PCP4 在两张切片均表现为从 L5 向深处总体下降。分箱均值用于描述空间梯度，受 spot 尺寸、边界标注与同箱位置分布影响。这些曲线还无法确定一个精确的变化点。
+
+# 拟空间顺序与人工层序
+
+**由表达和空间邻域推断的顺序能恢复人工层序吗？** 第 12 步用每张切片通过 QC 的原始计数和坐标训练 SpaceFlow。在每张切片分别筛选高变基因，学习带空间正则项的嵌入，再按嵌入距离选择起点，在邻接图上计算扩散拟时序（DPT）。人工层在训练后用于定向和比较。如果白质中位分数低于 L1，取 `1 − DPT` 统一展示方向。第 11 步的边界距离在推断完成后按切片和 barcode 匹配。 [SpaceFlow 方法](https://www.nature.com/articles/s41467-022-31739-w) · [Scanpy DPT 文档](https://scanpy.readthedocs.io/en/stable/api/generated/scanpy.tl.dpt.html)
+
+```{r pseudospatial-settings}
+psm_dir <- "results/spatial_pseudotime"
+settings_path <- file.path(psm_dir, "run_info.json")
+if (file.exists(file.path(root, settings_path))) {
+  settings <- jsonlite::fromJSON(file.path(root, settings_path))
+  cat(sprintf("本次运行使用 SpaceFlow %s 和 Scanpy %s。每张切片选 %s 个高变基因，训练上限 %s 轮，随机种子 %s，建图与 DPT 邻居数分别为 %s 和 %s，空间正则强度 %s。脚本使用完整空间正则项。\n\n",
+    settings$versions$SpaceFlow, settings$versions$scanpy, settings$n_top_genes,
+    settings$epochs_limit, settings$seed, settings$spatial_neighbors,
+    settings$diffusion_neighbors, settings$spatial_regularization_strength))
+} else {
+  mark_gap(settings_path, "无法核实拟空间推断的运行参数和包版本。")
+}
+```
+
+按 **L1 → L6 → WM** 编码人工层序，在全切片有标注 spot 上计算 Spearman ρ。局部只取人工 L5 和 L6 spot，一项指标比较分数和有符号边界距离，另一项统计任取一个 L6 spot 和一个 L5 spot 时 L6 分数较高的比例，同分计一半。近邻起点 ρ 衡量替换为嵌入中最近的另一 spot 作起点时，分数排序的一致程度。
+
+```{r pseudospatial-metrics}
+psm_metrics <- result(file.path(psm_dir, "pseudospatial_metrics.tsv"),
+  "无法核实拟空间分数与人工层序、边界距离及替换起点的比较。",
+  c("section", "n_spots", "n_finite_score", "n_annotated_with_score",
+    "spearman_manual_layer_order", "fraction_L6_score_above_L5",
+    "n_L5_L6_with_distance_and_score", "spearman_L5_L6_boundary_distance",
+    "spearman_alternative_root"))
+if (NROW(psm_metrics)) {
+  psm_metrics <- psm_metrics[order(match(psm_metrics$section, ids)), ]
+  show_table(with(psm_metrics, data.frame(
+    切片 = section, `有分数 / QC` = sprintf("%s / %s", n_finite_score, n_spots),
+    `有标注` = n_annotated_with_score, `全切片层序 ρ` = dec(spearman_manual_layer_order),
+    `L6 分数更高的比例` = pct(fraction_L6_score_above_L5),
+    `局部有分数和距离的 spot` = n_L5_L6_with_distance_and_score,
+    `边界距离 ρ` = ifelse(is.finite(spearman_L5_L6_boundary_distance),
+                        dec(spearman_L5_L6_boundary_distance), "—"),
+    `近邻起点 ρ` = dec(spearman_alternative_root, 7), check.names = FALSE)),
+    "表 10 · 每张切片拟空间顺序与人工层序、L5/L6 边界距离的描述性比较")
+}
+```
+
+```{r pseudospatial-figure}
+saved_figure(file.path(psm_dir, "pseudospatial_diagnostics.png"),
+  "图 9 · 上行 151507，下行 151673。左列将拟空间分数绘回组织，中列按人工层显示分数分布，右列对照人工 L5/L6 的有符号边界距离。右列虚线为 L5/L6 边界，蓝色为 L5，红色为 L6。分数范围为 0–1，读作各切片内的相对顺序。",
+  "两张切片拟空间排序的组织图、人工层箱线图和 L5/L6 边界距离散点图")
+```
+
+```{r pseudospatial-interpretation}
+psm_layers <- result(file.path(psm_dir, "layer_score_summary.tsv"),
+  "无法核实各人工层拟空间分数的中位数。", c("section", "layer", "median"))
+if (NROW(psm_layers)) {
+  for (id in ids) {
+    d <- psm_layers[psm_layers$section == id, ]
+    medians <- d$median[match(focus_layers, d$layer)]
+    if (all(is.finite(medians))) {
+      cat(sprintf("**%s。** L5、L6 和 WM 的拟空间分数中位数依次为 %s、%s 和 %s。\n\n",
+                  id, dec(medians[1L]), dec(medians[2L]), dec(medians[3L])))
+    }
+  }
+}
+```
+
+**观察与解释。** 151507 的分数大体随人工层序和 L5/L6 边界距离升高。151673 的分数在 L5 到 L6 下降，进入白质后回升，呈非单调变化。两张切片更换近邻起点后各自的排序很接近，因此这种差异在本次局部起点扰动下仍存在。拟空间分数反映表达与空间邻域形成的一维排序。两张静态切片提供的是空间证据，发育或分化时序需要额外的时间或谱系数据。
+
 # 结论与证据边界
 
 ```{r conclusions}
@@ -426,8 +556,20 @@ if (all(vapply(counts, NROW, integer(1)) > 0) && NROW(overlap)) {
 if (NROW(metric_table) == length(ids)) {
   findings <- c(findings, "在当前参数下，BANKSY 提升了两张切片的全切片 ARI。局部 L5/L6 在 151507 略易区分，在 151673 更难区分。")
 }
+if (NROW(psm_metrics) == length(ids)) {
+  finding <- "拟空间顺序在 151507 与人工层序高度一致，151673 则呈非单调变化。"
+  if (NROW(metric_table) == length(ids)) {
+    findings[length(findings)] <- paste0(findings[length(findings)], finding)
+  } else {
+    findings <- c(findings, finding)
+  }
+}
 if (NROW(rctd) && setequal(rctd$section, ids)) {
-  findings <- c(findings, "两张切片的 RCTD 都显示 Oligo 权重由 L5 到 L6 再到白质上升。")
+  finding <- "两张切片的 RCTD 都显示 Oligo 权重由 L5 到 L6 再到白质上升。"
+  if (NROW(near_boundary) == 2L * length(ids)) {
+    finding <- paste0(finding, "边界两侧最近分箱的增幅在 L6/白质交界均更大。")
+  }
+  findings <- c(findings, finding)
 }
 if (shared_candidate) {
   finding <- "两张切片均得到 Excit → Oligo（PSAP–GPR37）候选，提示深层皮层的潜在通讯。"
@@ -443,7 +585,7 @@ if (length(findings)) cat(paste0(seq_along(findings), ". ", findings, "\n"), "\n
 
 ```{r evidence-gaps}
 if (length(gaps)) cat(paste(unique(gaps), collapse = "\n"), "\n\n") else
-  cat("正文使用的六项分析所需结果表与代表图均已保存。\n\n")
+  cat("正文使用的结果表、运行记录和代表图均已保存。\n\n")
 grid <- file.path("results/banksy", ids, "parameter_grid_metrics.tsv")
 missing_grid <- grid[!file.exists(file.path(root, grid))]
 if (length(missing_grid)) {
@@ -455,3 +597,4 @@ if (length(missing_grid)) {
 - QC 图可核实剔除点的位置，当前缺少逐点对照的组织学判读或实验记录，无法归因。
 - 现有 RCTD 结果缺少与同切片独立细胞计数的对照，权重的绝对准确性尚未验证。
 - SpatialCellChat 输出缺少局部推断检验、多重检验校正和独立功能证据。候选仅支持后续验证。
+- 边界梯度依赖当前人工标注与分箱宽度，尚未用替代边界检查敏感性。SpaceFlow 的起点检查覆盖一个近邻起点，跨随机种子、超参数和更多切片的稳定性有待评估。
